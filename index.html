@@ -165,7 +165,13 @@ table.wp td.n { text-align: center; font-weight: 700; }
 .rec .nm { font-weight: 700; }
 .rec .sub { grid-column: 1; font-size: .9rem; color: var(--muted); }
 .rec .c { grid-row: 1 / span 2; grid-column: 2; font-weight: 800; font-variant-numeric: tabular-nums; }
-.rec .btn { grid-row: 1 / span 2; grid-column: 3; }
+.rec > .btn, .rec > .rec-act { grid-row: 1 / span 2; grid-column: 3; }
+.rec-act { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.qty { display: inline-flex; align-items: center; border: 1px solid var(--line-strong); border-radius: var(--r); }
+.qty .btn { min-width: 40px; min-height: 40px; border: 0; border-radius: 0; font-size: 1.2rem; padding: 0 8px; }
+.qty output { min-width: 2.2ch; text-align: center; font-weight: 800; font-variant-numeric: tabular-nums; font-size: 1.05rem; }
+.copies { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+@media (max-width: 600px) { .rec { grid-template-columns: minmax(0, 1fr) auto; } .rec > .btn, .rec > .rec-act { grid-row: auto; grid-column: 1 / -1; justify-content: flex-start; } .rec .c { grid-row: 1; } }
 .rec .why { grid-column: 1 / -1; font-size: .88rem; color: var(--warn); }
 
 /* Cards for faction/origin choice */
@@ -1855,7 +1861,7 @@ const slotAccepts = (slot, it) => slot === 'm1' || slot === 'm2' ? (it.cat === '
 const KEY = 'bdc-warbands-v1', BACKUP_PREFIX = 'bdc-backup-';
 let loadProblem = null; // raw saved data we could not read; never overwritten
 let S = load();
-let ui = { tab: 'build', sel: null, detail: false, recruit: false, confirm: null, newWb: null, importText: '', showIssues: false };
+let ui = { tab: 'build', sel: null, detail: false, recruit: false, confirm: null, newWb: null, importText: '', showIssues: false, qty: {}, copyQty: 1 };
 function load() {
   let raw = null; try { raw = localStorage.getItem(KEY); } catch (e) {}
   if (raw) {
@@ -1970,6 +1976,19 @@ function fighterLimit(f, wb, d) {
   upgradeLimit(f, wb, 'limits').forEach(l => { if (l[d.id]) lim = Math.max(lim || 0, l[d.id]); });
   return lim;
 }
+// How many more of this fighter the warband can take (fighter limits, type limits, 15 fighters).
+function copyCap(f, wb, x) { const d = fdef(f, x.fid); let r = roomFor(f, wb, d); if (inCampaign(wb)) { const c = fighterCost(f, { ...x, skills: [] }, wb); if (c > 0) r = Math.min(r, Math.floor(totals(wb).left / c)); } return r; }
+function roomFor(f, wb, d) {
+  let r = MAX_FIGHTERS - wb.fighters.length;
+  const lim = fighterLimit(f, wb, d); if (lim) r = Math.min(r, lim - wb.fighters.filter(x => x.fid === d.id).length);
+  const ty = TYPES.find(y => y.key === countsAs(f, wb, d));
+  if (ty && ty.max) r = Math.min(r, ty.max - wb.fighters.filter(x => countsAs(f, wb, fdef(f, x.fid)) === ty.key).length);
+  return Math.max(0, r);
+}
+// Quantity for multi-recruiting: capped by room and, in a campaign, by the treasury.
+function qtyCap(f, wb, d, each) { let r = roomFor(f, wb, d); if (inCampaign(wb) && each > 0) r = Math.min(r, Math.floor(totals(wb).left / each)); return Math.max(1, r); }
+const multiType = d => d.type === 'Henchman' || d.type === 'Beast';
+const qtyCtl = (act, key, q, cap, label) => `<div class="qty" role="group" aria-label="${label}"><button class="btn small" data-act="${act}" data-v="${key}:-1" ${q <= 1 ? 'disabled' : ''} aria-label="One fewer">−</button><output aria-live="polite">${q}</output><button class="btn small" data-act="${act}" data-v="${key}:1" ${q >= cap ? 'disabled' : ''} aria-label="One more">+</button></div>`;
 function countsAs(f, wb, d) { const o = f.origins[wb.origin] || {}; return (o.notBeast || []).includes(d.id) ? null : d.type; }
 
 function totals(wb) {
@@ -2202,8 +2221,15 @@ function viewFighter(wb, f, x, chk) {
       <div class="xp">${d.xp[1] ? `<span>${d.xp[0]} +</span><label class="lbl" for="xp-roll" style="margin:0">d6 roll</label><input type="number" id="xp-roll" min="1" max="6" value="${x.xpRoll}" data-act="xp"><button class="btn small" data-act="reroll">Roll again</button>` : ''}
       <span>Total</span><span class="tot">${fighterXp(x)} XP · Rank ${rankOf(fighterXp(x))}</span></div>
       <p class="hint">Experience counts towards your warband rating, not your silver.</p></section>`}
+    ${multiType(d) ? (() => { const cap = copyCap(f, wb, x); const each = fighterCost(f, { ...x, skills: [] }, wb); const q = Math.min(ui.copyQty || 1, Math.max(1, cap));
+      const same = wb.fighters.filter(y => y.fid === x.fid && y.uid !== x.uid); const differ = same.filter(y => JSON.stringify(y.gear) !== JSON.stringify(x.gear) || y.opt !== x.opt);
+      return `<section class="sec panel"><h3>Add copies <small>same fighter type and wargear</small></h3>
+      ${same.length && !inCampaign(wb) ? `<div class="copies" style="margin-bottom:12px"><button class="btn" data-act="gearall" ${differ.length ? '' : 'disabled'}>${differ.length ? `Give this wargear to the other ${same.length} ${same.length > 1 ? esc(d.name) + 's' : esc(d.name)}` : `All ${same.length + 1} ${esc(d.name)}s have this wargear`}</button></div>` : ''}
+      ${cap ? `<div class="copies">${qtyCtl('copyqty', 'c', q, cap, 'How many copies')}<button class="btn primary" data-act="copies">Add ${q} ${q > 1 ? esc(d.name) + 's' : esc(d.name)} · ${q * each}s</button></div>
+      <p class="hint" style="margin-bottom:0">Each copy gets this fighter's wargear${d.options ? ' and option' : ''}. Names, skills and experience start fresh.${inCampaign(wb) ? ' The cost comes out of the treasury.' : ''}</p>`
+      : `<p class="hint" style="margin:0">${inCampaign(wb) && roomFor(f, wb, d) ? 'Not enough silver in the treasury for another copy.' : 'No room for more of this fighter.'}</p>`}</section>`; })() : ''}
     <section class="panel row">
-      ${inCampaign(wb) ? '' : '<button class="btn" data-act="dup">Duplicate fighter</button>'}
+      ${inCampaign(wb) || multiType(d) ? '' : '<button class="btn" data-act="dup">Duplicate fighter</button>'}
       ${confirming ? `<span class="confirm">${inCampaign(wb) ? `Undo recruiting ${esc(displayName(f, x))} and refund ${fighterCost(f, x)}s?` : `Remove ${esc(displayName(f, x))}?`} <button class="btn small danger" data-act="del-yes">${inCampaign(wb) ? 'Undo and refund' : 'Remove'}</button><button class="btn small" data-act="del-no">Keep</button></span>` : `<button class="btn ${inCampaign(wb) ? '' : 'danger'}" data-act="del">${inCampaign(wb) ? 'Recruited by mistake' : 'Remove fighter'}</button>`}
     </section>
   </div>`;
@@ -2238,7 +2264,10 @@ function viewRecruit(wb, f) {
       const o = f.origins[wb.origin]; const wrongLeader = ty.key === 'Leader' && o && o.leader !== d.id ? `${o.name} must be led by a ${fdef(f, o.leader).name}.` : '';
       return `<div class="rec"><span class="nm">${esc(d.name)}${lim ? ` <span class="hint">0-${lim}</span>` : ''}</span>
         <span class="sub">M ${d.s.mv}${typeof d.s.mv === 'number' ? '"' : '"'} · Blade ${d.s.bl}+ · Bow ${d.s.bw}${d.s.bw === '-' ? '' : '+'} · Life ${d.s.li}${d.lore ? ' · ' + esc(d.lore) : ''}${d.skills ? ` · ${d.skills} skill${d.skills > 1 ? 's' : ''}` : ''}</span>
-        <span class="c">${baseCost(f, wb, d)}s</span><button class="btn small ${why ? '' : 'primary'}" data-act="add" data-v="${d.id}" ${why ? 'disabled' : ''} aria-label="Recruit ${esc(d.name)}">Add</button>
+        <span class="c">${baseCost(f, wb, d)}s</span>${(() => { const each = baseCost(f, wb, d); const cap = why ? 1 : qtyCap(f, wb, d, each);
+          if (why || !multiType(d) || cap < 2) return `<button class="btn small ${why ? '' : 'primary'}" data-act="add" data-v="${d.id}" ${why ? 'disabled' : ''} aria-label="Recruit ${esc(d.name)}">Add</button>`;
+          const q = Math.min(ui.qty[d.id] || 1, cap);
+          return `<div class="rec-act">${qtyCtl('qty', d.id, q, cap, `How many ${esc(d.name)}s`)}<button class="btn small primary" data-act="add" data-v="${d.id}" aria-label="Recruit ${q} ${esc(d.name)}">Add ${q > 1 ? `${q} · ${q * each}s` : ''}</button></div>`; })()}
         ${why || poor || wrongLeader ? `<span class="why">${esc(why || wrongLeader || poor)}</span>` : ''}</div>`; }).join('')}</div>`; }).join('')}
   </section></div>`;
 }
@@ -2332,7 +2361,18 @@ app.addEventListener('click', e => {
     case 'sel': ui.sel = v; ui.recruit = false; ui.detail = true; ui.confirm = null; ui.tab = 'build'; render(); if (window.innerWidth <= 880) window.scrollTo(0, 0); break;
     case 'recruit': ui.recruit = true; ui.detail = true; render(); if (window.innerWidth <= 880) window.scrollTo(0, 0); break;
     case 'back': ui.detail = false; ui.recruit = false; render(); break;
-    case 'add': { const nx = makeFighter(f, v, wb); if (inCampaign(wb)) { nx.xpLog = []; nx.advances = []; nx.injuries = []; nx.rot = 0; ledger(wb, -baseCost(f, wb, fdef(f, v)), `Recruited ${fdef(f, v).name}`); } wb.fighters.push(nx); ui.sel = nx.uid; ui.recruit = false; ui.detail = true; commit(); toast(`${fdef(f, v).name} recruited`); if (window.innerWidth <= 880) window.scrollTo(0, 0); break; }
+    case 'add': { const dd = fdef(f, v); const n = multiType(dd) ? Math.min(ui.qty[v] || 1, qtyCap(f, wb, dd, baseCost(f, wb, dd))) : 1; ui.qty[v] = 1;
+      if (n > 1) { let first = null; for (let i = 0; i < n; i++) { const nx = makeFighter(f, v, wb); if (inCampaign(wb)) { nx.xpLog = []; nx.advances = []; nx.injuries = []; nx.rot = 0; ledger(wb, -baseCost(f, wb, dd), `Recruited ${dd.name}`); } wb.fighters.push(nx); first = first || nx; }
+        ui.sel = first.uid; ui.recruit = false; ui.detail = true; commit(); toast(`Added ${n} ${dd.name}s. Equip this one, then tap "Give this wargear to the other ${dd.name}s".`); break; }
+      const nx = makeFighter(f, v, wb); if (inCampaign(wb)) { nx.xpLog = []; nx.advances = []; nx.injuries = []; nx.rot = 0; ledger(wb, -baseCost(f, wb, fdef(f, v)), `Recruited ${fdef(f, v).name}`); } wb.fighters.push(nx); ui.sel = nx.uid; ui.recruit = false; ui.detail = true; commit(); toast(`${fdef(f, v).name} recruited`); if (window.innerWidth <= 880) window.scrollTo(0, 0); break; }
+    case 'qty': case 'copyqty': { const [id, dl] = v.split(':'); if (a === 'qty') { const dd = fdef(f, id); ui.qty[id] = Math.max(1, Math.min((ui.qty[id] || 1) + +dl, qtyCap(f, wb, dd, baseCost(f, wb, dd)))); }
+      else { ui.copyQty = Math.max(1, Math.min((ui.copyQty || 1) + +dl, copyCap(f, wb, x))); } render(); break; }
+    case 'copies': { const d = fdef(f, x.fid); const n = Math.min(ui.copyQty || 1, copyCap(f, wb, x)); if (n < 1) break; const made = [];
+      for (let i = 0; i < n; i++) { const nx = makeFighter(f, x.fid, wb); nx.gear = { ...x.gear }; nx.opt = x.opt;
+        if (inCampaign(wb)) { nx.xpLog = []; nx.advances = []; nx.injuries = []; nx.rot = 0; ledger(wb, -fighterCost(f, nx, wb), `Recruited ${d.name} with wargear`); }
+        made.push(nx); }
+      wb.fighters.splice(wb.fighters.indexOf(x) + 1, 0, ...made); ui.copyQty = 1; commit(); toast(`Added ${n} ${n > 1 ? d.name + 's' : d.name} with the same wargear`); break; }
+    case 'gearall': { if (inCampaign(wb)) break; const same = wb.fighters.filter(y => y.fid === x.fid && y.uid !== x.uid); same.forEach(y => { y.gear = { ...x.gear }; y.opt = x.opt; }); commit(); toast(`Gave the same wargear to ${same.length} more`); break; }
     case 'dup': { const c = JSON.parse(JSON.stringify(x)); c.uid = uid(); c.skills = []; c.name = c.name ? c.name + ' II' : ''; wb.fighters.splice(wb.fighters.indexOf(x) + 1, 0, c); ui.sel = c.uid; commit(); toast('Fighter duplicated. Skills were cleared, since each skill can only be on one fighter.'); break; }
     case 'del': ui.confirm = x.uid; render(); break;
     case 'del-no': ui.confirm = null; render(); break;
