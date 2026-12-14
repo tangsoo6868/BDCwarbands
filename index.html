@@ -218,6 +218,11 @@ table.cst td.k:empty { border-bottom-color: transparent; }
 .tw h4 { margin: 0 0 6px; font-family: var(--f-label); letter-spacing: .04em; font-size: 1.02rem; border-bottom: 2px solid var(--line-strong); padding-bottom: 4px; }
 .csl.tw-l { grid-template-columns: 28px minmax(0, 1fr); }
 .csl.tw-l dt { text-align: center; font-variant-numeric: tabular-nums; }
+.lore + .lore { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.lore h4 { font-family: var(--f-display); font-weight: 400; font-size: 1.3rem; margin: 0; }
+.lore-c { margin: 2px 0 10px; }
+.sp-l dd { line-height: 1.45; }
+.sp-meta { color: var(--muted); font-size: .9rem; white-space: nowrap; }
 /* Campaign mode */
 .cgrid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 22px; align-items: start; }
 @media (max-width: 980px) { .cgrid { grid-template-columns: minmax(0, 1fr); } }
@@ -1151,6 +1156,26 @@ const CHEAT = [
   ] } },
 ];
 
+// The spell lores the current warband's casters know, with who casts each one.
+function warbandLores(wb, f) {
+  const m = new Map();
+  wb.fighters.forEach(x => { const d = fdef(f, x.fid); if (!d || !d.lore || !SPELLS[d.lore]) return;
+    if (!m.has(d.lore)) m.set(d.lore, []);
+    m.get(d.lore).push({ name: (x.name || '').trim() || d.name, type: d.name, sig: allSpells(x) }); });
+  return [...m.entries()].map(([lore, casters]) => ({ lore, casters, spells: SPELLS[lore] }));
+}
+const splitCrit = t => { const i = t.indexOf('Critical Cast'); return i < 0 ? [t.trim(), ''] : [t.slice(0, i).trim(), t.slice(i + 'Critical Cast'.length).trim()]; };
+const casterLine = c => c.map(x => `${x.name}${x.name !== x.type ? ` (${x.type})` : ''}${x.sig.length ? `: signature ${x.sig.join(', ')}` : ''}`).join('; ');
+function spellsHtml(wb, f) {
+  const lores = warbandLores(wb, f);
+  const intro = `<p class="hint" style="margin-top:0">Each Wizard and Priest knows every spell in its lore. Signature spells are always prepared; before each battle, roll a d6 for 1 more random spell from the lore.</p>`;
+  if (!lores.length) return `<section class="cs panel" id="cs-spells"><h3>Spells: ${esc(wb.name || 'your warband')}</h3><p style="margin:0">Nobody in ${esc(wb.name || 'this warband')} casts spells. Recruit a Wizard or Priest and their spell lore appears here.</p></section>`;
+  return `<section class="cs panel" id="cs-spells"><h3>Spells: ${esc(wb.name || 'your warband')}</h3>${intro}
+    ${lores.map(L => { const sigs = new Set(L.casters.flatMap(c => c.sig));
+      return `<div class="lore"><h4>${esc(L.lore)}</h4><p class="hint lore-c">Cast by ${esc(casterLine(L.casters))}</p>
+      <dl class="csl tw-l sp-l">${L.spells.map(sp => { const [eff, crit] = splitCrit(sp.text);
+        return `<dt>${sp.n}</dt><dd><b>${esc(sp.name)}</b> <span class="sp-meta">${esc(sp.type)} · cast ${sp.cv}+${sigs.has(sp.name) ? ' · <b>signature</b>' : ''}</span><br>${esc(eff)}${crit ? `<br><i>Critical cast ${esc(crit)}</i>` : ''}</dd>`; }).join('')}</dl></div>`; }).join('')}</section>`;
+}
 function viewCheat() {
   const twistsHtml = c => { const groups = []; c.table.rows.forEach(r => { if (r[0]) groups.push({ name: r[0], rows: [] }); groups[groups.length - 1].rows.push(r); });
     return `<section class="cs panel"><h3>${esc(c.title)}</h3><p class="hint" style="margin-top:0">${esc(c.note)}</p><div class="tw-grid">${groups.map(g => `<div class="tw"><h4>${esc(g.name)}</h4><dl class="csl tw-l">${g.rows.map(r => { const [nm, ...rest] = r[2].split(': '); const t = rest.join(': '); return `<dt>${esc(r[1])}</dt><dd><b>${esc(nm)}.</b> ${esc(t.charAt(0).toUpperCase() + t.slice(1))}</dd>`; }).join('')}</dl></div>`).join('')}</div></section>`; };
@@ -1161,9 +1186,10 @@ function viewCheat() {
   const by = id => sec(CHEAT.find(c => c.id === id));
   const cols = ids => `<div class="cs-cols">${ids.map(by).join('')}</div>`;
   return `<div class="stack">
-    <section class="panel row" style="justify-content:space-between"><div><h2 style="font-family:var(--f-display);font-weight:400;font-size:2.1rem">Battle cheat sheet</h2><div class="hint">Set-up, deployment, turns, actions, tables and campaign rules from the Playtest 1.20 rules.</div></div>
+    <section class="panel row" style="justify-content:space-between"><div><h2 style="font-family:var(--f-display);font-weight:400;font-size:2.1rem">Battle cheat sheet</h2><div class="hint">Your warband's spells, then set-up, deployment, turns, actions, tables and campaign rules from the Playtest 1.20 rules.</div></div>
       <button class="btn primary" data-act="pdf-cheat">Download cheat sheet PDF</button></section>
     ${noDlNote()}
+    ${spellsHtml(WB(), fac(WB().faction))}
     ${cols(['setup', 'round', 'activation', 'reserve'])}
     ${by('scenarios')}${by('twists')}${by('moves')}
     ${cols(['melee', 'ranged', 'resolve', 'hide', 'arcane', 'misfire', 'terrain', 'treasure', 'traits'])}
@@ -1218,8 +1244,22 @@ function pdfKit(title) {
   };
   return k;
 }
+function spellsToPdf(k, wb, f) {
+  const lores = warbandLores(wb, f);
+  k.h2(`Spells: ${wb.name || 'your warband'}`);
+  if (!lores.length) { k.small(`Nobody in ${wb.name || 'this warband'} casts spells.`); k.gap(4); return; }
+  k.small('Each Wizard and Priest knows every spell in its lore. Signature spells are always prepared; before each battle, roll a d6 for 1 more random spell from the lore.');
+  lores.forEach(L => { const sigs = new Set(L.casters.flatMap(c => c.sig));
+    k.label(L.lore); k.small(`Cast by ${casterLine(L.casters)}`);
+    k.table(['d6', 'Spell', 'Cast', 'Effect'], L.spells.map(sp => { const [eff, crit] = splitCrit(sp.text); return [String(sp.n), `${sp.name}\n${sp.type}${sigs.has(sp.name) ? '\nSignature' : ''}`, `${sp.cv}+`, eff + (crit ? `\nCritical cast ${crit}` : '')]; }),
+      { columnStyles: { 0: { cellWidth: 24, halign: 'center' }, 1: { cellWidth: 100, fontStyle: 'bold' }, 2: { cellWidth: 34, halign: 'center' } } });
+  });
+  k.gap(4);
+}
 function cheatToPdf(k) {
-  k.h1('Black Death City: Battle Cheat Sheet', 'Set-up, deployment, turn sequence, actions and tables. Summarised from the Black Death City Playtest 1.20 rules.');
+  const wb = WB(), f = fac(wb.faction);
+  k.h1('Black Death City: Battle Cheat Sheet', `${wb.name || 'Unnamed warband'} (${f.name}). Your warband's spells, then set-up, deployment, turn sequence, actions and tables, summarised from the Black Death City Playtest 1.20 rules.`);
+  spellsToPdf(k, wb, f);
   const ORDER = ['setup', 'scenarios', 'twists', 'reserve', 'round', 'activation', 'moves', 'terrain', 'melee', 'ranged', 'resolve', 'hide', 'arcane', 'misfire', 'treasure', 'traits', 'c_underdog', 'c_aftermath', 'c_injury', 'c_injury_other', 'c_advance', 'c_explore', 'c_downtime', 'c_stronghold'];
   ORDER.map(id => CHEAT.find(c => c.id === id)).forEach(c => {
     if (c.id === 'c_underdog') { k.page(); k.h1('Campaign: Between Battles', 'Underdog bonuses, the aftermath sequence, injuries, advances, exploring and downtime.'); }
